@@ -7,6 +7,10 @@
 changelog_update = false
 dependencies_update = false
 publish = false
+# No crate is published and the version group bumps them all together, so cargo-semver-checks
+# has nothing to decide; it would also build every crate's rustdoc, which needs system
+# libraries (ALSA for asteria-music-gui) the shared release-plz runner does not have.
+semver_check = false
 git_only = true
 release = true
 git_release_enable = false
