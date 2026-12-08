@@ -192,7 +192,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Element, String> {
                         .push(Node::ProcessingInstruction { name, data });
                 }
             }
-            XmlEvent::StartDocument { .. } | XmlEvent::EndDocument => {}
+            // Outside the root, like the comments and instructions there (see the module doc).
+            XmlEvent::StartDocument { .. } | XmlEvent::EndDocument | XmlEvent::Doctype { .. } => {}
         }
     }
     root.ok_or_else(|| "no root element".to_string())
@@ -205,11 +206,13 @@ const XPACKET_END: &str = "<?xpacket end=\"w\"?>";
 /// is in the tree (no pretty-printing). With `xpacket`, the document is wrapped in
 /// `<?xpacket?>` instructions and has no XML declaration (it could not come after them).
 pub(crate) fn serialize(root: &Element, xpacket: bool) -> Vec<u8> {
-    let mut w = EmitterConfig::new()
+    let mut config = EmitterConfig::new()
         .write_document_declaration(false)
         .autopad_comments(false)
-        .pad_self_closing(false)
-        .create_writer(Vec::new());
+        .pad_self_closing(false);
+    // Escaped here instead: see `escape_attribute`.
+    config.perform_escaping = false;
+    let mut w = config.create_writer(Vec::new());
     const OK: &str = "writing to a Vec cannot fail";
     if xpacket {
         w.inner_mut().extend_from_slice(XPACKET_BEGIN.as_bytes());
@@ -240,15 +243,49 @@ fn xml_name(n: &Name) -> XmlName<'_> {
     }
 }
 
+/// An attribute value as written. A reader replaces a literal tab, newline or carriage return
+/// in an attribute with a space (XML 1.0 §3.3.3), so they are written as character references
+/// to read back unchanged; the writer's own escaping leaves the tab literal.
+fn escape_attribute(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' => out.push_str("&#x9;"),
+            '\n' => out.push_str("&#xA;"),
+            '\r' => out.push_str("&#xD;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Text as written: what the writer's own escaping escaped.
+fn escape_text(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn write_element(w: &mut EventWriter<Vec<u8>>, e: &Element) -> xml::writer::Result<()> {
     let mut namespace = Namespace::empty();
     for (p, u) in &e.declarations {
         namespace.put(p.as_str(), u.as_str());
     }
+    let values: Vec<String> = e
+        .attributes
+        .iter()
+        .map(|a| escape_attribute(&a.value))
+        .collect();
     let attributes: Vec<XmlAttribute<'_>> = e
         .attributes
         .iter()
-        .map(|a| XmlAttribute::new(xml_name(&a.name), &a.value))
+        .zip(&values)
+        .map(|(a, v)| XmlAttribute::new(xml_name(&a.name), v))
         .collect();
     w.write(WriteEvent::StartElement {
         name: xml_name(&e.name),
@@ -258,7 +295,7 @@ fn write_element(w: &mut EventWriter<Vec<u8>>, e: &Element) -> xml::writer::Resu
     for n in &e.children {
         match n {
             Node::Element(c) => write_element(w, c)?,
-            Node::Text(t) => w.write(WriteEvent::Characters(t))?,
+            Node::Text(t) => w.write(WriteEvent::Characters(&escape_text(t)))?,
             Node::CData(t) => w.write(WriteEvent::CData(t))?,
             Node::Comment(t) => w.write(WriteEvent::Comment(t))?,
             Node::ProcessingInstruction { name, data } => {
@@ -290,6 +327,24 @@ mod tests {
             e.declarations,
             [("a".into(), "urn:a".into()), ("b".into(), "urn:b".into())]
         );
+    }
+
+    #[test]
+    fn special_characters_read_back_unchanged() {
+        let v = "tab\tnl\ncr\r<&>\"'";
+        let mut e = parse(b"<r>x</r>").unwrap();
+        e.attributes.push(Attribute {
+            name: Name {
+                ns: None,
+                prefix: None,
+                local: "v".into(),
+            },
+            value: v.into(),
+        });
+        e.children = vec![Node::Text("t\tn\n<&>".into())];
+        let back = parse(&serialize(&e, false)).unwrap();
+        assert_eq!(back.attributes[0].value, v);
+        assert!(matches!(&back.children[0], Node::Text(t) if t == "t\tn\n<&>"));
     }
 
     #[test]

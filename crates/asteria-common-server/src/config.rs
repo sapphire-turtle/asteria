@@ -2,7 +2,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use asteria_common_core::{Library, LibraryId, UserId, fsutil::atomic_write};
-use chrono::Utc;
 use corundum_framework::keys::{Key, KeyHash, KeyId, KeyStore};
 use serde::{Deserialize, Serialize};
 
@@ -156,7 +155,7 @@ fn migrate(
             description: None,
             profile: owner.clone(),
             hash,
-            created_at: Utc::now(),
+            created_at: jiff::Timestamp::now(),
             rotated_at: None,
             retired_at: None,
         })?;

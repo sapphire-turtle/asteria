@@ -13,7 +13,7 @@ grain-id.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
-xml-rs.workspace = true
+xml.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 asteria-common-api = { path = "../asteria-common-api" }

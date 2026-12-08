@@ -21,12 +21,12 @@ fn tagged(dir: &Path, name: &str, tag_type: TagType, picture: bool) -> std::path
     tag.set_title("A title".to_string());
     tag.set_artist("An artist".to_string());
     if picture {
-        tag.push_picture(Picture::new_unchecked(
-            PictureType::CoverFront,
-            Some(MimeType::Png),
-            None,
-            vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6, 7, 8],
-        ));
+        tag.push_picture(
+            Picture::unchecked(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6, 7, 8])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
     }
     file.insert_tag(tag);
     file.save_to_path(&path, WriteOptions::default()).unwrap();

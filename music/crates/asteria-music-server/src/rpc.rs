@@ -396,15 +396,15 @@ mod tests {
             let mut file = lofty::read_from_path(&path).unwrap();
             let mut tag = Tag::new(file.primary_tag_type());
             for (key, value) in items {
-                tag.push(TagItem::new(key.clone(), ItemValue::Text((*value).into())));
+                tag.push(TagItem::new(*key, ItemValue::Text((*value).into())));
             }
             for data in pics {
-                tag.push_picture(Picture::new_unchecked(
-                    PictureType::CoverFront,
-                    Some(MimeType::Png),
-                    None,
-                    data.to_vec(),
-                ));
+                tag.push_picture(
+                    Picture::unchecked(data.to_vec())
+                        .pic_type(PictureType::CoverFront)
+                        .mime_type(MimeType::Png)
+                        .build(),
+                );
             }
             file.insert_tag(tag);
             file.save_to_path(&path, WriteOptions::default()).unwrap();
