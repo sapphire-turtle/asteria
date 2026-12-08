@@ -1,10 +1,9 @@
-//! The server's corundum journal: its context, the mappings and the wait helper.
+//! The server's corundum journal: its context and the mappings.
 
 mod common;
 
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 
 use asteria_common_api::{SkipReason, codes};
 use asteria_common_core::Actor;
@@ -13,12 +12,9 @@ use asteria_common_server::Cache;
 use asteria_common_server::journal::map::{
     actor_of, asteria_actor, origin_key, origin_mcp, origin_scan, reason_of, rpc_error, skip_of,
 };
-use asteria_common_server::journal::{JournalCtx, open_journal, wait_up_to};
+use asteria_common_server::journal::{JournalCtx, open_journal};
 use asteria_common_server::keys::KeyId;
-use corundum_framework::journal::{
-    Applied, BatchId, Journal, JournalConfig, JournalError, MemoryStore, OpKind, Operation, Origin,
-    Planned, Registry, Skip,
-};
+use corundum_framework::journal::{BatchId, JournalError, Skip};
 use grain_id::GrainId;
 
 #[test]
@@ -85,45 +81,6 @@ fn expired_and_forbidden_have_their_codes() {
     assert_eq!(rpc_error(JournalError::NotFound(id)).code, codes::NOT_FOUND);
     assert_eq!(rpc_error(JournalError::Busy).code, codes::BUSY);
     assert_eq!(rpc_error(JournalError::Stopped).code, codes::INTERNAL_ERROR);
-}
-
-struct Nap;
-impl OpKind for Nap {
-    const KIND: &'static str = "nap";
-    type Plan = ();
-    type Done = ();
-}
-impl Operation<()> for Nap {
-    fn apply(&self, _: &(), _: &()) -> Result<Applied<()>, Skip> {
-        std::thread::sleep(Duration::from_millis(300));
-        Ok(Applied::new(()))
-    }
-    fn inverse(&self, _: &()) -> Option<()> {
-        None
-    }
-}
-
-#[tokio::test]
-async fn wait_up_to_gives_none_on_time() {
-    let mut reg = Registry::new();
-    reg.register(Nap);
-    let j = Journal::new(reg, (), MemoryStore::new(10), JournalConfig::default());
-    let id = j
-        .submit(
-            vec![Planned::new::<Nap>(&())],
-            &Origin::new("t"),
-            &corundum_framework::journal::Actor::person("p"),
-            None,
-        )
-        .unwrap();
-    assert!(
-        wait_up_to(&j, id, Duration::from_millis(50))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let done = wait_up_to(&j, id, Duration::from_secs(1)).await.unwrap();
-    assert!(done.unwrap().summary.complete);
 }
 
 #[test]

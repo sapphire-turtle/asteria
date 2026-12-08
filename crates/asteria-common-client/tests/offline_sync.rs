@@ -267,8 +267,10 @@ fn pins_survive_a_new_handle() {
     wait_for("docs loaded", || h.docs().get("set", "s1").is_some());
     assert!(has(&h, "a"));
     h.unpin("set", "s1");
-    wait_for("a removed", || !has(&h, "a"));
-    assert!(h.docs().get("set", "s1").is_none());
+    // The media files go before the handle rereads the copies: wait for both.
+    wait_for("a and s1 removed", || {
+        !has(&h, "a") && h.docs().get("set", "s1").is_none()
+    });
 }
 
 #[test]
