@@ -18,8 +18,8 @@ this directory.
   `ffmpeg-LICENSE-GPLv3.txt` (macOS).
 - Source of FFmpeg: https://ffmpeg.org/download.html (release 9.0.2) and
   https://git.ffmpeg.org/ffmpeg.git.
-- Windows build: BtbN/FFmpeg-Builds, release `autobuild-2026-11-01-12-49`, file
-  `ffmpeg-n9.0.2-42-gd7643a0fe3-win64-gpl-9.0.zip`. The build scripts and the versions of
+- Windows build: BtbN/FFmpeg-Builds, release `autobuild-2026-10-31-12-59`, file
+  `ffmpeg-n9.0.2-39-g7adfbe40dc-win64-gpl-9.0.zip`. The build scripts and the versions of
   every library linked in: https://github.com/BtbN/FFmpeg-Builds (that tag).
 - macOS build: https://ffmpeg.martin-riedl.de, builds `1789931890_9.0.2` (arm64) and
   `1789931006_9.0.2` (x86_64), joined into one universal file. The build scripts:
