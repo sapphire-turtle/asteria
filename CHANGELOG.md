@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/sapphire-turtle/asteria/compare/v0.1.0...v0.1.1) - 2026-12-08
+
+### Added
+
+- *(server)* metadata edits and ratings are undoable journal operations
+- *(server)* the server's corundum Journal, its context and mappings
+- *(server)* uploads and relinks are undoable journal operations
+- *(server)* organize runs its batches in the corundum Journal
+- *(server)* corundum 0.12, and the journal directory prepared at start
+- *(server)* ops.apply merges rating operations by time (API 2.4)
+- *(server)* the offline-image preset (1024px, WebP quality 70)
+- *(client)* shared stars widget and the pending ratings count
+- *(client)* Session::rate queues ratings, online or offline
+- *(client)* OpQueue sends queued ratings with ops.apply
+- *(client)* the rating queue file (JSONL, coalesced, compacted)
+- *(photos)* save folders for offline, and show in low quality
+- *(music)* save albums, artists and playlists for offline, and play them without the server
+- *(client)* the save-for-offline toggle and the Offline settings page
+- *(client)* sessions go offline and answer from the saved copies
+- *(client)* offline catalogs and the sync thread
+- *(client)* the offline store (pins, answer copies, media) and the known libraries
+- *(photos)* ratings go through the queue and work offline
+- *(photos)* the offline catalog of folders
+- *(music)* rate tracks from rows and the side pane ([#19](https://github.com/sapphire-turtle/asteria/pull/19))
+- *(music)* the offline catalog of albums, artists and playlists
+
+### Fixed
+
+- *(deps)* build with the cargo group updates
+- *(server)* an undo answers once the folders it emptied are gone
+- *(server)* status keeps request indices; dry runs fold hash_mismatch; MCP guidance covers undo and BUSY
+- *(server)* an upload settles before it answers, and a media file undoes with its sidecar
+- *(server)* an organize batch that cannot start in time is busy
+- *(server)* the undo policy has no count limit, and a test pins it
+- *(ops)* one rating that cannot be written no longer fails the batch
+- *(client)* ratings reach the file during a send; the queue checks its library
+- *(photos)* the grid's star badge draws Session::rating_of
+- *(client)* share the status-bar notice; narrow photos shows it at the foot
+- *(client)* a new rating ends the queue's backoff; report ratings lost on exit
+- *(client)* keep unreadable queue lines through compaction
+- *(client)* open offline only when something of the library is saved
+- *(client)* pin_info and pins read sizes worked out when the copies change
+- *(client)* refetch the listing once a degraded server answers again
+- *(client)* a full or failed offline sync no longer runs again on every library.info
+- *(client)* clear_all resyncs surviving pins; a stopped sync writes nothing
+- *(photos)* editors read the view's offline flag; tidy notice_since and imports
+- *(photos)* show preview when an older server has no offline-image
+- *(music)* offline artist parts match names the way the server groups them
+
+### Other
+
+- *(core)* serde_json is a dev-dependency now
+- *(core)* drop asteria's own journal for corundum's
+- *(server)* the interrupted-batch doc comment sits on its test
+- *(client)* wait for the unpinned copies to go as well as the media
+- *(client)* the backlog test waits for the appender to write it
+- *(client)* session.rs shares the server helper; soften the ops comment
+- *(client)* give the backoff test a wider margin against a stalled thread
+- *(client)* the Offline page tests wait for the sync to finish before clicking
+- update Cargo.toml dependencies
+- *(photos)* offline tests no longer depend on the external image tool
+- update Cargo.lock dependencies
+- *(music)* say the player's state when it does not start playing
+- *(music)* drop the trailing blank line of music.ftl
+
 ## [0.1.0](https://github.com/sapphire-turtle/asteria/releases/tag/v0.1.0) - 2026-11-06
 
 The first release: two self-hosted apps, photos and music, each a server for a library of
