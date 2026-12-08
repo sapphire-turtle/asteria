@@ -36,7 +36,7 @@ use crate::journal::map::actor_of;
 use crate::journal::sidecar::{
     Fields, Rate, RateDone, RatePlan, RatingAt, WriteSidecar, WriteSidecarPlan,
 };
-use crate::journal::{ServerJournal, auto_label, wait_up_to};
+use crate::journal::{ServerJournal, auto_label};
 use crate::organize::{self, Batch, OpCtx, Planned, Target};
 use crate::upload::{UploadError, UploadStore};
 use crate::upload_commit::{Begun, Prepared, place, prepare_sealed, seal_group};
@@ -73,6 +73,13 @@ pub type OpOutcome = (String, Result<(bool, ItemRecord), RejectReason>);
 
 /// A piece of work for the queue: it gets the library and cache and reports on its own.
 type ExecFn = Box<dyn FnOnce(&Arc<Library>, &Arc<Cache>) + Send>;
+
+/// A batch a job of the queue has started, and that job's word once the batch has ended
+/// and the job's `ended` has run.
+struct Started {
+    id: BatchId,
+    done: oneshot::Receiver<Result<BatchRecords, JournalError>>,
+}
 
 enum Job {
     Relink {
@@ -399,7 +406,7 @@ impl Writer {
         plan: impl FnOnce(&Arc<Cache>) -> Result<(T, Vec<Op>), WriteError> + Send + 'static,
     ) -> Result<(T, Option<BatchRecords>), WriteError> {
         let actor = actor_of(actor);
-        let (found, id) = self
+        let (found, started) = self
             .start_job(
                 deadline,
                 move |j, cache| {
@@ -413,11 +420,10 @@ impl Writer {
                 |_, _| {},
             )
             .await?;
-        let Some(id) = id else {
+        let Some(started) = started else {
             return Ok((found, None));
         };
-        let journal = self.journal.clone();
-        let b = blocking(move || Ok(journal.wait(id)?)).await?;
+        let b = started.done.await.map_err(|_| WriteError::job_failed())??;
         Ok((found, Some(b)))
     }
 
@@ -521,14 +527,14 @@ impl Writer {
             early: skips,
         }));
         let actor = actor_of(actor);
-        let id = self
+        let started = self
             .start_batch(
                 deadline,
                 move |j| j.submit(plans, &origin, &actor, label),
                 |_, _| {},
             )
             .await?;
-        self.answer(id, deadline, move |b| {
+        self.answer(started, deadline, move |b| {
             organize::merge_results(b, &indices, early)
         })
         .await
@@ -561,20 +567,20 @@ impl Writer {
         if dry_run {
             return self.run_dry(organize::undo_plans(&target), ext).await;
         }
-        let id = self
+        let started = self
             .start_batch(
                 deadline,
                 move |j| j.undo_batch(of, &origin, &actor),
                 |lib, b| organize::remove_emptied_folders(lib.root(), &organize::sources(b)),
             )
             .await?;
-        self.answer(id, deadline, organize::results).await
+        self.answer(started, deadline, organize::results).await
     }
 
     /// Starts a batch with a job of the queue: `start` hands it to the Journal, then the job
     /// waits for it to end, so the jobs behind it wait too, and runs `ended` with it. Gives
-    /// the batch's id as soon as it has started. (The Journal's operations never wait on the
-    /// Journal themselves: that is done here.)
+    /// the batch's id as soon as it has started, with the job's word once `ended` has run.
+    /// (The Journal's operations never wait on the Journal themselves: that is done here.)
     ///
     /// A job the queue has not taken by `deadline` is `Busy`, and never runs: the queue and
     /// the caller each try to claim it, and only one can.
@@ -583,11 +589,11 @@ impl Writer {
         deadline: Instant,
         start: impl FnOnce(&ServerJournal) -> Result<BatchId, JournalError> + Send + 'static,
         ended: impl FnOnce(&Arc<Library>, &BatchRecords) + Send + 'static,
-    ) -> Result<BatchId, WriteError> {
-        let ((), id) = self
+    ) -> Result<Started, WriteError> {
+        let ((), started) = self
             .start_job(deadline, move |j, _| Ok(((), Some(start(j)?))), ended)
             .await?;
-        id.ok_or_else(|| WriteError::Internal("the batch did not start".into()))
+        started.ok_or_else(|| WriteError::Internal("the batch did not start".into()))
     }
 
     /// [`Writer::start_batch`] for a `start` that plans on the queue, with the cache as it is
@@ -599,8 +605,9 @@ impl Writer {
         + Send
         + 'static,
         ended: impl FnOnce(&Arc<Library>, &BatchRecords) + Send + 'static,
-    ) -> Result<(T, Option<BatchId>), WriteError> {
+    ) -> Result<(T, Option<Started>), WriteError> {
         let (started, rx) = oneshot::channel();
+        let (done_tx, done) = oneshot::channel();
         let journal = self.journal.clone();
         let claim = Arc::new(Claim::default());
         let queue_claim = claim.clone();
@@ -617,10 +624,13 @@ impl Writer {
             };
             let _ = started.send(Ok((found, id)));
             let Some(id) = id else { return };
-            match journal.wait(id) {
-                Ok(b) => ended(lib, &b),
+            let result = journal.wait(id);
+            match &result {
+                Ok(b) => ended(lib, b),
                 Err(e) => tracing::error!(error = %e, batch = %id, "a batch failed"),
             }
+            // Only once `ended` has run, so that an answer shows what it did.
+            let _ = done_tx.send(result);
         });
         let busy = || WriteError::Busy("the batch did not start in time".into());
         match tokio::time::timeout_at(deadline, self.tx.send(Job::Exec(job))).await {
@@ -635,27 +645,28 @@ impl Writer {
             Err(_) => rx.await,
         };
         // A dropped sender means the job panicked.
-        started.map_err(|_| WriteError::Internal("write job failed".into()))?
+        let (found, id) = started.map_err(|_| WriteError::job_failed())??;
+        Ok((found, id.map(|id| Started { id, done })))
     }
 
-    /// The answer for the batch `id`: its results by `report` if it ends by `deadline`,
-    /// otherwise `running`.
+    /// The answer for the started batch: its results by `report` if its job has finished
+    /// with it by `deadline` (`ended` included), otherwise `running`.
     async fn answer(
         &self,
-        id: BatchId,
+        started: Started,
         deadline: Instant,
         report: impl FnOnce(&BatchRecords) -> Vec<OpResult>,
     ) -> Result<Batch, WriteError> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        Ok(match wait_up_to(&self.journal, id, left).await? {
-            None => Batch {
+        let Started { id, done } = started;
+        Ok(match tokio::time::timeout_at(deadline, done).await {
+            Err(_) => Batch {
                 id: Some(id),
                 results: Vec::new(),
                 running: true,
             },
-            Some(b) => Batch {
+            Ok(done) => Batch {
                 id: Some(id),
-                results: report(&b),
+                results: report(&done.map_err(|_| WriteError::job_failed())??),
                 running: false,
             },
         })

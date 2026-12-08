@@ -11,8 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use asteria_common_core::Library;
 use corundum_framework::journal::{
-    BatchId, BatchRecords, Clock, Journal, JournalConfig, JournalError, JournalStore, JsonlStore,
-    Registry, UndoPolicy,
+    Clock, Journal, JournalConfig, JournalStore, JsonlStore, Registry, UndoPolicy,
 };
 
 pub use prepare::{Prepared, UNDO_WINDOW, prepare};
@@ -30,7 +29,7 @@ pub struct JournalCtx {
 
 pub type ServerJournal = Journal<JournalCtx>;
 
-/// How often `wait_up_to` (and an upload commit settling its batch) looks at the batch.
+/// How often an upload commit settling its batch looks at the batch.
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 
 /// Prepares `<state>/journal`, opens the JsonlStore and starts the Journal with every
@@ -94,26 +93,6 @@ fn system_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-/// Polls `status` every 50 ms; `Ok(None)` when the batch has not ended within `wait`.
-pub async fn wait_up_to<C: Send + Sync + 'static>(
-    j: &Journal<C>,
-    id: BatchId,
-    wait: Duration,
-) -> Result<Option<BatchRecords>, JournalError> {
-    let deadline = tokio::time::Instant::now() + wait;
-    loop {
-        let records = j.status(id)?;
-        if records.summary.complete {
-            return Ok(Some(records));
-        }
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
-        tokio::time::sleep(POLL.min(left)).await;
-    }
 }
 
 #[cfg(test)]
