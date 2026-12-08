@@ -207,10 +207,24 @@ mod tests {
             .count()
     }
 
-    fn wait_for(what: &str, within: Duration, mut ok: impl FnMut() -> bool) {
+    fn wait_for(what: &str, within: Duration, ok: impl FnMut() -> bool) {
+        wait_for_or_tell(what, within, ok, String::new);
+    }
+
+    /// [`wait_for`], with what `tell` gives in the timeout's message.
+    fn wait_for_or_tell(
+        what: &str,
+        within: Duration,
+        mut ok: impl FnMut() -> bool,
+        tell: impl Fn() -> String,
+    ) {
         let end = Instant::now() + within;
         while !ok() {
-            assert!(Instant::now() < end, "timed out waiting for {what}");
+            assert!(
+                Instant::now() < end,
+                "timed out waiting for {what}{}",
+                tell()
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -264,9 +278,20 @@ mod tests {
             items: vec![entry("a"), entry("b")],
             start: 0,
         });
-        wait_for("playing", Duration::from_secs(10), || {
-            player.state().status == Status::Playing
-        });
+        // Seen once timing out on macOS CI: say where the player and the server were.
+        wait_for_or_tell(
+            "playing",
+            Duration::from_secs(10),
+            || player.state().status == Status::Playing,
+            || {
+                format!(
+                    "\nstate: {:?}\nrequests: {:?} {:?}",
+                    player.state(),
+                    server.paths(),
+                    server.ranges()
+                )
+            },
+        );
         assert!(parts(dir.path()) >= 1);
 
         settings.set_endpoint(None);
