@@ -4,7 +4,10 @@ use std::panic::AssertUnwindSafe;
 use std::path::Path;
 
 use asteria_music_api::TrackTags;
-use lofty::error::ErrorKind;
+use lofty::error::{
+    AllocationError, FakeTagError, SizeMismatchError, TagParseError, TextDecodingError,
+    TooMuchDataError, UnknownFormatError, UnsupportedTagError,
+};
 use lofty::prelude::*;
 use lofty::tag::{ItemKey, Tag};
 
@@ -33,7 +36,7 @@ fn read_unguarded(abs: &Path) -> TrackTags {
         Ok(file) => file,
         Err(e) => {
             return TrackTags {
-                tag_error: Some(format!("unreadable tags: {}", error_label(e.kind()))),
+                tag_error: Some(format!("unreadable tags: {}", error_label(&e))),
                 ..TrackTags::default()
             };
         }
@@ -48,31 +51,38 @@ fn read_unguarded(abs: &Path) -> TrackTags {
     out
 }
 
-/// A short fixed label for a lofty error. Some kinds carry data (raw tag bytes, for one),
-/// which is not worth storing or sending.
-fn error_label(kind: &ErrorKind) -> &'static str {
-    match kind {
-        ErrorKind::UnknownFormat => "unknown format",
-        ErrorKind::TooMuchData | ErrorKind::Alloc(_) => "too much data",
-        ErrorKind::SizeMismatch => "size mismatch",
-        ErrorKind::FileDecoding(_) => "corrupt file",
-        ErrorKind::NotAPicture | ErrorKind::UnsupportedPicture => "bad picture",
-        ErrorKind::UnsupportedTag | ErrorKind::FakeTag => "unsupported tag",
-        ErrorKind::TextDecode(_) | ErrorKind::StringFromUtf8(_) | ErrorKind::StrFromUtf8(_) => {
+/// A short fixed label for a lofty error: the most specific cause along its source chain
+/// that has one, else "corrupt file". Some causes carry data (raw tag bytes, for one), which
+/// is not worth storing or sending, so only their type is looked at.
+fn error_label(e: &(dyn std::error::Error + 'static)) -> &'static str {
+    let mut label = "corrupt file";
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        label = if c.is::<UnknownFormatError>() {
+            "unknown format"
+        } else if c.is::<TooMuchDataError>() || c.is::<AllocationError>() {
+            "too much data"
+        } else if c.is::<SizeMismatchError>() {
+            "size mismatch"
+        } else if c.is::<UnsupportedTagError>() || c.is::<FakeTagError>() {
+            "unsupported tag"
+        } else if c.is::<TextDecodingError>() {
             "bad text"
-        }
-        ErrorKind::BadTimestamp(_) => "bad timestamp",
-        ErrorKind::Id3v2(_) => "bad ID3v2 tag",
-        ErrorKind::BadAtom(_) | ErrorKind::AtomMismatch => "bad MP4 atom",
-        ErrorKind::OggPage(_) => "bad Ogg page",
-        ErrorKind::Io(_) => "read error",
-        _ => "other",
+        } else if c.is::<TagParseError>() {
+            "bad tag"
+        } else if c.is::<std::io::Error>() {
+            "read error"
+        } else {
+            label
+        };
+        cause = c.source();
     }
+    label
 }
 
 fn from_tag(tag: &Tag) -> TrackTags {
     let text = |key: ItemKey| {
-        tag.get_string(&key)
+        tag.get_string(key)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
@@ -101,7 +111,7 @@ fn from_tag(tag: &Tag) -> TrackTags {
 }
 
 fn strings(tag: &Tag, key: ItemKey) -> Vec<String> {
-    tag.get_strings(&key)
+    tag.get_strings(key)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
@@ -217,12 +227,12 @@ mod tests {
     fn embedded_cover_is_flagged() {
         let dir = tempfile::tempdir().unwrap();
         let mut tag = full_tag(TagType::VorbisComments);
-        tag.push_picture(Picture::new_unchecked(
-            PictureType::CoverFront,
-            Some(MimeType::Png),
-            None,
-            vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6, 7, 8],
-        ));
+        tag.push_picture(
+            Picture::unchecked(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5, 6, 7, 8])
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
         let p = tagged(dir.path(), "sine440.flac", tag);
         assert!(read(&p).has_embedded_cover);
     }
@@ -256,11 +266,14 @@ mod tests {
 
     #[test]
     fn error_labels_carry_no_payload() {
-        let bytes = vec![0xff, 0xfe, b'x', b'y', b'z'];
-        let utf8 = String::from_utf8(bytes).unwrap_err();
-        assert_eq!(error_label(&ErrorKind::StringFromUtf8(utf8)), "bad text");
         let io = std::io::Error::other("/secret/path");
-        assert_eq!(error_label(&ErrorKind::Io(io)), "read error");
+        let e = lofty::error::FileParseError::from(io);
+        assert_eq!(error_label(&e), "read error");
+        let e = lofty::error::FileParseError::from(UnknownFormatError);
+        assert_eq!(error_label(&e), "unknown format");
+        // No known cause: the fallback.
+        let utf8 = String::from_utf8(vec![0xff, 0xfe]).unwrap_err();
+        assert_eq!(error_label(&utf8), "corrupt file");
     }
 
     #[test]

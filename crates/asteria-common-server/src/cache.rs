@@ -631,10 +631,7 @@ impl Cache {
         // Must match `hash_key`: '\n' + 1 = '\x0b' bounds every key that starts with `prefix`.
         let upper = format!("{scope}\n{hash}\x0b");
         let mut out = Vec::new();
-        for e in hashes
-            .range::<&str>(prefix.as_str()..upper.as_str())
-            .map_err(ce)?
-        {
+        for e in hashes.range(prefix.as_str()..upper.as_str()).map_err(ce)? {
             let (k, _) = e.map_err(ce)?;
             let path = &k.value()[prefix.len()..];
             let Some(v) = items.get(path).map_err(ce)? else {
@@ -723,7 +720,7 @@ impl Cache {
                 Bound::Excluded(s) => Bound::Excluded(s.as_str()),
                 Bound::Unbounded => Bound::Unbounded,
             };
-            let iter = items.range::<&str>((lo, hi)).map_err(ce)?;
+            let iter = items.range((lo, hi)).map_err(ce)?;
             let mut jump: Option<String> = None;
             for entry in iter {
                 let (k, v) = entry.map_err(ce)?;

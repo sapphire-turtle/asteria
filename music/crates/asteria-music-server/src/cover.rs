@@ -208,12 +208,12 @@ mod tests {
         let mut tag = Tag::new(TagType::VorbisComments);
         tag.set_title("T".to_string());
         for (ty, mime, data) in pics {
-            tag.push_picture(Picture::new_unchecked(
-                *ty,
-                Some(mime.clone()),
-                None,
-                data.to_vec(),
-            ));
+            tag.push_picture(
+                Picture::unchecked(data.to_vec())
+                    .pic_type(*ty)
+                    .mime_type(mime.clone())
+                    .build(),
+            );
         }
         file.insert_tag(tag);
         file.save_to_path(&path, WriteOptions::default()).unwrap();
