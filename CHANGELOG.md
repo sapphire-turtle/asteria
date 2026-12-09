@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/sapphire-turtle/asteria/compare/v0.1.1...v0.1.2) - 2026-12-09
+
+### Fixed
+
+- *(packaging)* the Windows ffmpeg is pinned to a month-end build BtbN keeps: the build
+  pinned before had been deleted, so v0.1.1 has no Windows or macOS package of Photos (and
+  no macOS headless Music), and an installed Photos on Windows or macOS stays at 0.1.0.
+  0.1.2 carries every package again.
+
 ## [0.1.1](https://github.com/sapphire-turtle/asteria/compare/v0.1.0...v0.1.1) - 2026-12-08
 
 ### Added

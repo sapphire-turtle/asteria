@@ -24,6 +24,13 @@ the release and writes the one `CHANGELOG.md` for all of them (`release-plz.toml
 Pull requests do not touch `CHANGELOG.md`: their commit messages are what it is written
 from, so write them for a reader of the changelog.
 
+A change outside the crates alone (`packaging/`, `.github/`) makes no release PR:
+release-plz looks only at the files of each crate, so it finds every package up to date. To
+release one, bump `[workspace.package] version` by hand (and `cargo update -w`), write its
+`CHANGELOG.md` section, and open the PR from a branch whose name starts with `release-plz/`
+(release-plz.toml's `pr_branch_prefix`): merging it is then a release PR's merge, which
+tags and releases the version.
+
 To build an existing tag again (a failed job, say), run Release (`release.yml`) by hand
 with the tag. For a tag pushed by hand, without release-plz, it creates the release too.
 
