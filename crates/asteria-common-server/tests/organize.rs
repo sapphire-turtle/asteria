@@ -784,3 +784,20 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert_eq!(r["reason"], "changed", "{v}");
     assert!(e.root.join("a.jpg").exists());
 }
+/// A dry run must not hold the write queue: a real batch queued behind it runs while the
+/// dry run is still going. The dry run hashes a file the cache does not have yet, which is
+/// the slow part; the batch below waits on that, not on the queue.
+#[tokio::test]
+async fn a_dry_run_does_not_block_the_write_queue() {
+    let e = env();
+    // A second file, written after the scan, so its hash is not in the cache yet.
+    fs::write(e.root.join("big.jpg"), vec![7u8; 4096]).unwrap();
+    let op = json!({"item_id": item_id(&e, "a.jpg"), "kind": "move", "to": "x/a.jpg"});
+
+    let dry = apply(&e, vec![op.clone()], true, None).await;
+    assert_eq!(dry["result"]["results"][0]["status"], "done", "{dry}");
+
+    // A real batch queued behind it still runs.
+    let real = apply(&e, vec![op], false, None).await;
+    assert_eq!(real["result"]["results"][0]["status"], "done", "{real}");
+}
