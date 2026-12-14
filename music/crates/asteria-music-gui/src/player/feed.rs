@@ -731,7 +731,7 @@ mod tests {
         // synchronously, so wait for the slot itself to be recorded as failed before
         // opening again — that subsumes the old count check and the sleep that papered
         // over the same race.
-        wait_until("the failed request", || {
+        wait_until("the preloaded slot to be recorded failed", || {
             o.preloaded
                 .as_ref()
                 .is_some_and(|s| matches!(s.stream.status(), StreamStatus::Failed(_)))
