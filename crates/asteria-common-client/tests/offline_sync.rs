@@ -169,9 +169,11 @@ fn unpinning_keeps_media_another_pin_uses() {
     pin_and_wait(&h, "s2", &["b", "shared"]);
     h.unpin("set", "s1");
     assert_eq!(h.status("set", "s1"), None);
-    wait_for("a removed", || !has(&h, "a"));
+    // The unpin deletes the copy and the media in the background: wait for both.
+    wait_for("a and s1 removed", || {
+        !has(&h, "a") && h.docs().get("set", "s1").is_none()
+    });
     assert!(has(&h, "shared") && has(&h, "b"));
-    assert!(h.docs().get("set", "s1").is_none());
     assert!(h.docs().get("set", "s2").is_some());
     assert_eq!(h.pins().len(), 1);
 }
@@ -367,6 +369,11 @@ fn a_failed_sync_is_not_run_again_on_every_poll_but_after_a_reconnect() {
     for _ in 0..3 {
         h.set_online(Some(&library(1)));
     }
+    // The polls are merged into at most one sync, which fails like the first; wait for that
+    // failure to land, then nothing more comes.
+    wait_for("the merged poll failed", || {
+        matches!(h.progress().phase, SyncPhase::Failed(_))
+    });
     settle();
     assert_eq!(
         (
