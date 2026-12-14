@@ -169,12 +169,30 @@ fn compact_ui(
         let title = current(state).map(|e| e.title.as_str()).unwrap_or_default();
         ui.add(egui::Label::new(title).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Right to left, so the icon lands to the left of the button it explains.
+            if let Some(e) = &state.error {
+                error_icon(ui, e);
+            }
             if play_pause(ui, state) {
                 action = Some(BarAction::Toggle);
             }
         });
     });
     action
+}
+
+/// A phone's bar has no row for the error text the wide bar draws above its controls, so
+/// it shows the reason as an icon in the error colour, with the same text on hover (a long
+/// press on a touch screen). Without it a network or token failure looks like a bar that
+/// simply will not play.
+fn error_icon(ui: &mut egui::Ui, e: &PlayerError) {
+    let text = error_text(ui.ctx(), e);
+    let image = icons::image_in(
+        egui::include_image!("../assets/icons/alert-triangle.svg"),
+        ICON,
+        ui.visuals().error_fg_color,
+    );
+    ui.add(image).on_hover_text(text);
 }
 
 fn wide_ui(
@@ -374,5 +392,73 @@ mod tests {
     fn with_nothing_current_the_side_pane_says_so() {
         assert_eq!(side_text(&state(vec![], None)), None);
         assert_eq!(side_text(&state(vec![entry("a")], None)), None);
+    }
+
+    /// Draws the compact bar for `s` and returns the centres of the widgets it laid out,
+    /// left to right.
+    fn compact_frame(ctx: &egui::Context, s: &PlayerState) -> Vec<egui::Pos2> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(360.0, 640.0),
+                )),
+                events: vec![],
+                ..Default::default()
+            },
+            |ui| {
+                compact_ui(ui, s, None);
+            },
+        );
+        out.textures_delta.clear();
+        let mut centres: Vec<egui::Pos2> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| u.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, n)| n.bounds())
+            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+            .collect();
+        centres.sort_by(|a, b| a.x.total_cmp(&b.x));
+        centres
+    }
+
+    /// A phone's bar shows why playback stopped: an icon in the error colour, to the left
+    /// of the play button, carrying the same text the wide bar prints.
+    #[test]
+    fn the_compact_bar_shows_why_playback_stopped() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        ctx.enable_accesskit();
+
+        let mut stopped = state(vec![entry("a")], Some(0));
+        stopped.error = Some(PlayerError::Unauthorized);
+        let with_error = compact_frame(&ctx, &stopped);
+        // Cover, title, warning icon, play button — the icon between the title and the
+        // button, not off on its own.
+        assert_eq!(with_error.len(), 4, "{with_error:?}");
+        let (icon, button) = (with_error[2], with_error[3]);
+        assert!(
+            icon.x < button.x && button.x - icon.x < ICON * 2.0,
+            "the icon should sit just left of the button: {with_error:?}"
+        );
+
+        // With nothing wrong there is no icon: the bar is the cover, the title and the
+        // button.
+        let quiet = compact_frame(&ctx, &state(vec![entry("a")], Some(0)));
+        assert_eq!(quiet.len(), 3, "{quiet:?}");
+    }
+
+    /// The icon's hover text is the same sentence the wide bar shows.
+    #[test]
+    fn the_compact_bar_error_icon_carries_the_wide_bars_text() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        let e = PlayerError::Network("connection refused".into());
+        assert_eq!(
+            error_text(&ctx, &e),
+            "The server could not be reached, so playback paused: connection refused"
+        );
     }
 }
