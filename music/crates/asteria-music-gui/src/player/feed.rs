@@ -727,8 +727,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut o = opener(&server, &dir);
         o.preload(Some(&entry("b")));
-        wait_until("the failed request", || server.paths().len() == 1);
-        std::thread::sleep(Duration::from_millis(100));
+        // Wait for the preload's one request to arrive and fail, not for "exactly one
+        // request has ever happened" — a retry that lands before this poll sees can push
+        // the count straight past 1, and the old `== 1` then never becomes true again.
+        wait_until("the failed request", || !server.paths().is_empty());
         let (_, last) = drain(o.open(&entry("b"), 0, TARGET).as_mut());
         assert_eq!(last, FeedEvent::End);
     }
