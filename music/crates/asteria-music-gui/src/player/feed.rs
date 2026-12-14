@@ -727,10 +727,15 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut o = opener(&server, &dir);
         o.preload(Some(&entry("b")));
-        // Wait for the preload's one request to arrive and fail, not for "exactly one
-        // request has ever happened" — a retry that lands before this poll sees can push
-        // the count straight past 1, and the old `== 1` then never becomes true again.
-        wait_until("the failed request", || !server.paths().is_empty());
+        // The request's arrival alone is not enough: `open()` checks the preloaded slot
+        // synchronously, so wait for the slot itself to be recorded as failed before
+        // opening again — that subsumes the old count check and the sleep that papered
+        // over the same race.
+        wait_until("the failed request", || {
+            o.preloaded
+                .as_ref()
+                .is_some_and(|s| matches!(s.stream.status(), StreamStatus::Failed(_)))
+        });
         let (_, last) = drain(o.open(&entry("b"), 0, TARGET).as_mut());
         assert_eq!(last, FeedEvent::End);
     }
