@@ -407,8 +407,12 @@ mod tests {
         let laid = compact_frame(&ctx, &stopped);
         // Cover, title (empty, but it still takes its place), warning icon, play button.
         assert_eq!(laid.len(), 4, "{laid:?}");
+        let (icon, button) = (
+            x_of(&laid, egui::Role::Image).unwrap(),
+            x_of(&laid, egui::Role::Button).unwrap(),
+        );
         assert!(
-            laid[2].x < laid[3].x && laid[3].x - laid[2].x < ICON * 2.0,
+            icon < button && button - icon < ICON * 2.0,
             "the icon should sit just left of the button: {laid:?}"
         );
     }
@@ -421,7 +425,8 @@ mod tests {
 
     /// Draws the compact bar for `s` and returns the centres of the widgets it laid out,
     /// left to right.
-    fn compact_frame(ctx: &egui::Context, s: &PlayerState) -> Vec<egui::Pos2> {
+    /// The bar's widgets, left to right, each with the role AccessKit gives it.
+    fn compact_frame(ctx: &egui::Context, s: &PlayerState) -> Vec<(egui::Role, egui::Pos2)> {
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -436,17 +441,28 @@ mod tests {
             },
         );
         out.textures_delta.clear();
-        let mut centres: Vec<egui::Pos2> = out
+        let mut widgets: Vec<(egui::Role, egui::Pos2)> = out
             .platform_output
             .accesskit_update
             .map(|u| u.nodes)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|(_, n)| n.bounds())
-            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+            .filter_map(|(_, n)| {
+                n.bounds().map(|b| {
+                    (
+                        n.role(),
+                        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32),
+                    )
+                })
+            })
             .collect();
-        centres.sort_by(|a, b| a.x.total_cmp(&b.x));
-        centres
+        widgets.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        widgets
+    }
+
+    /// The x of the widget with `role`, or `None` when the bar drew none.
+    fn x_of(widgets: &[(egui::Role, egui::Pos2)], role: egui::Role) -> Option<f32> {
+        widgets.iter().find(|(r, _)| *r == role).map(|(_, p)| p.x)
     }
 
     /// A phone's bar shows why playback stopped: an icon in the error colour, to the left
@@ -463,9 +479,12 @@ mod tests {
         // Cover, title, warning icon, play button, left to right: the icon sits between
         // the title and the button, not off on its own.
         assert_eq!(with_error.len(), 4, "{with_error:?}");
-        let (icon, button) = (with_error[2], with_error[3]);
+        let (icon, button) = (
+            x_of(&with_error, egui::Role::Image).unwrap(),
+            x_of(&with_error, egui::Role::Button).unwrap(),
+        );
         assert!(
-            icon.x < button.x && button.x - icon.x < ICON * 2.0,
+            icon < button && button - icon < ICON * 2.0,
             "the icon should sit just left of the button: {with_error:?}"
         );
 
@@ -490,15 +509,19 @@ mod tests {
         let laid = compact_frame(&ctx, &long);
         assert_eq!(laid.len(), 4, "{laid:?}");
         let right = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 640.0)).right();
-        for (what, pos) in [("button", laid[3]), ("icon", laid[2])] {
+        let (button, icon) = (
+            x_of(&laid, egui::Role::Button).unwrap(),
+            x_of(&laid, egui::Role::Image).unwrap(),
+        );
+        for (what, x) in [("button", button), ("icon", icon)] {
             assert!(
-                pos.x < right,
+                x < right,
                 "the {what} should stay on the bar: {laid:?}, right edge {right}"
             );
         }
         // The button is the rightmost thing on the bar, so nothing was pushed past it.
         assert!(
-            laid[3].x > laid[2].x && laid[3].x > laid[1].x,
+            button > icon && button > x_of(&laid, egui::Role::Label).unwrap(),
             "the button should be rightmost: {laid:?}"
         );
     }
