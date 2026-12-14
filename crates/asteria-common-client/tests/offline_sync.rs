@@ -333,9 +333,10 @@ fn a_full_sync_is_not_run_again_on_an_unchanged_library_info() {
     f.server.set("s2", &["b"]);
     let h = f.handle();
     h.set_limit_bytes(1);
-    h.set_online(Some(&library(1)));
+    // Pin both before going online, so exactly one sync runs for this mark.
     h.pin(set_pin("s1"));
     h.pin(set_pin("s2"));
+    h.set_online(Some(&library(1)));
     wait_for("full", || {
         h.progress().phase == SyncPhase::Full && saved(&h, "s1") && saved(&h, "s2")
     });
@@ -367,9 +368,7 @@ fn a_failed_sync_is_not_run_again_on_every_poll_but_after_a_reconnect() {
     wait_for("failed", || {
         matches!(h.progress().phase, SyncPhase::Failed(_))
     });
-    // The first sync is over and its failure is recorded; let anything still queued finish
-    // before the counts are read.
-    settle();
+    // The first sync is over and its failure is recorded, so the counts below are final.
     let before = (
         f.server.requests("set.get"),
         f.server.requests("GET /media/a/"),
