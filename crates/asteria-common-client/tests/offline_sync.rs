@@ -246,9 +246,11 @@ fn an_unchanged_mark_does_not_sync_again() {
     let f = Fixture::new();
     f.server.set("s1", &["a"]);
     let h = f.handle();
+    // Pin before going online, so exactly one sync runs for this mark.
     h.pin(set_pin("s1"));
     h.set_online(Some(&library(1)));
     wait_for("saved", || saved(&h, "s1") && idle(&h) && has(&h, "a"));
+    settle();
     h.set_online(Some(&library(1)));
     settle();
     assert_eq!(f.server.requests("set.get"), 1);
@@ -357,11 +359,17 @@ fn a_failed_sync_is_not_run_again_on_every_poll_but_after_a_reconnect() {
     f.server.set("s1", &["a"]);
     f.server.media_status("a", 500);
     let h = f.handle();
-    h.set_online(Some(&library(1)));
+    // Pin before going online: `pin` asks for a forced sync, and `set_online` runs it once.
+    // Going online first would queue a second sync of the same mark behind it, and that one
+    // would land after the counts below are read.
     h.pin(set_pin("s1"));
+    h.set_online(Some(&library(1)));
     wait_for("failed", || {
         matches!(h.progress().phase, SyncPhase::Failed(_))
     });
+    // The first sync is over and its failure is recorded; let anything still queued finish
+    // before the counts are read.
+    settle();
     let before = (
         f.server.requests("set.get"),
         f.server.requests("GET /media/a/"),
@@ -369,11 +377,7 @@ fn a_failed_sync_is_not_run_again_on_every_poll_but_after_a_reconnect() {
     for _ in 0..3 {
         h.set_online(Some(&library(1)));
     }
-    // The polls are merged into at most one sync, which fails like the first; wait for that
-    // failure to land, then nothing more comes.
-    wait_for("the merged poll failed", || {
-        matches!(h.progress().phase, SyncPhase::Failed(_))
-    });
+    // Nothing new: the mark is unchanged and the failure is recorded, so the retry is not due.
     settle();
     assert_eq!(
         (
@@ -528,7 +532,10 @@ fn pin_info_follows_unpinning_and_clearing() {
     let bytes = |set: &str| h.pin_info("set", set).map(|i| (i.bytes, i.estimate));
     assert_eq!(bytes("s2"), Some((2 * ESTIMATE, Some(2 * ESTIMATE))));
     h.unpin("set", "s1");
-    wait_for("a removed", || !has(&h, "a"));
+    // The unpin deletes the copy and the media in the background: wait for both.
+    wait_for("a and s1 removed", || {
+        !has(&h, "a") && h.docs().get("set", "s1").is_none()
+    });
     assert_eq!(bytes("s1"), None);
     assert_eq!(bytes("s2"), Some((2 * ESTIMATE, Some(2 * ESTIMATE))));
     h.clear_all();
