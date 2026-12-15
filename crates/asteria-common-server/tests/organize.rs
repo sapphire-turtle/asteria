@@ -10,14 +10,10 @@ use std::time::Duration;
 
 use asteria_common_api::{MAX_OPS, codes};
 use asteria_common_core::MediaKind;
-use asteria_common_core::hash::file_hash;
 use asteria_common_server::{AppExtension, ExtContext, Rewrite};
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
 use common::{Env, call, env, item_id};
 use corundum_framework::journal::{BatchId, BatchRecords, BatchSummary};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 fn mv(e: &Env, from: &str, to: &str) -> Value {
     json!({"item_id": item_id(e, from), "kind": "move", "to": to})
@@ -789,9 +785,10 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert_eq!(r["reason"], "changed", "{v}");
     assert!(e.root.join("a.jpg").exists());
 }
-/// A dry run is one job of the write queue, and it answers for itself: a batch held in
-/// `after_moves` is still running when the dry run answers, so the dry run waited its turn
-/// and then let the queue on. The batch submitted after it gets past the same way.
+
+/// A dry run is one job of the write queue, and it neither waits for the batch in front of
+/// it nor leaves the queue blocked behind it: it answers for itself while that batch is
+/// still running, and the batch after it gets its turn.
 #[tokio::test]
 async fn a_dry_run_does_not_hold_the_write_queue() {
     let gate = Arc::new(Gate::default());
@@ -799,64 +796,42 @@ async fn a_dry_run_does_not_hold_the_write_queue() {
     e.state.set_write_wait(Duration::from_millis(500));
     gate.set(true);
 
-    // An upload commit is a job of the same queue, and it waits for its batch to end, so it
-    // holds the queue while `after_moves` is closed.
-    let bytes = vec![3u8; 4096];
-    let tmp = e._dir.path().join("hash-me");
-    fs::write(&tmp, &bytes).unwrap();
-    let session = call(
-        &e.app,
-        &e.owner_token,
-        "upload.begin",
-        json!({"size": bytes.len(), "file_hash": file_hash(&tmp).unwrap().to_string()}),
-    )
-    .await;
-    let sess = session["result"]["session"].as_str().unwrap();
-    let token = e.owner_token.clone();
-    let put = e
-        .app
-        .clone()
-        .oneshot(
-            Request::put(format!("/upload/{sess}/0"))
-                .header("authorization", format!("Bearer {token}"))
-                .body(Body::from(bytes))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(put.status(), StatusCode::NO_CONTENT);
-    let (app, sess) = (e.app.clone(), sess.to_string());
-    let held = tokio::spawn(async move {
-        call(
-            &app,
-            &token,
-            "upload.commit",
-            json!({"files": [{"session": sess, "path": "trip/x.jpg"}], "allow_duplicate": false}),
-        )
-        .await
-    });
+    // The held job: a real batch, which blocks in `after_moves` until the gate opens. The
+    // caller is answered `running` once the wait is up, while its job is still on the queue.
+    let held = apply(&e, vec![mv(&e, "a.jpg", "c.jpg")], false, None).await;
+    assert_eq!(held["result"]["running"], true, "{held}");
+    let held_id = batch_id(&held);
+    // Wait for the held batch to have run its move, so the dry run below is behind it on the
+    // queue rather than ahead of it. Its job is still going: it is in `after_moves`.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = batch_status(&e, &held_id).await;
+        if s["result"]["done"] == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held batch never ran: {s}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
-    // The dry run goes behind it and still answers, within the wait and not `Busy`.
+    // A dry run answers for itself, and not `Busy`: it is a job of the queue like any other.
     let dry = apply(&e, vec![mv(&e, "sub/b.jpg", "d.jpg")], true, None).await;
     assert_eq!(status(&dry, 0), "done", "{dry}");
     // Nothing to undo, and the dry run's own move is not made.
     assert!(dry["result"]["batch_id"].is_null(), "{dry}");
     assert!(e.root.join("sub/b.jpg").exists() && !e.root.join("d.jpg").exists());
-    // The dry run wrote no batch of its own.
-    assert_eq!(journal(&e).len(), 0, "{:?}", journal(&e));
-    // The held commit is still in `after_moves`: the queue was not cleared by the dry run.
-    assert!(
-        !held.is_finished(),
-        "the upload commit ended while the gate was closed"
-    );
+    // The dry run wrote no batch of its own; the held one is the only thing journaled.
+    let batches = journal(&e);
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].begin.batch_id.to_string(), held_id);
 
-    // The batch behind the dry run gets its turn too.
+    // The batch behind the dry run gets its turn: the queue went on past the dry run.
     let behind = apply(&e, vec![mv(&e, "sub/b.jpg", "e.jpg")], false, None).await;
     assert_eq!(behind["result"]["running"], true, "{behind}");
 
     gate.set(false);
-    let placed = held.await.unwrap();
-    assert_eq!(placed["result"]["outcome"], "placed", "{placed}");
     let s = wait_done(&e, &batch_id(&behind)).await;
     assert_eq!(s["result"]["results"][0]["status"], "done", "{s}");
     assert_eq!(s["result"]["results"][0]["new_path"], "e.jpg", "{s}");
