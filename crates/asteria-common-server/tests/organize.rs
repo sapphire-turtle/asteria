@@ -10,10 +10,14 @@ use std::time::Duration;
 
 use asteria_common_api::{MAX_OPS, codes};
 use asteria_common_core::MediaKind;
+use asteria_common_core::hash::file_hash;
 use asteria_common_server::{AppExtension, ExtContext, Rewrite};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use common::{Env, call, env, item_id};
 use corundum_framework::journal::{BatchId, BatchRecords, BatchSummary};
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 fn mv(e: &Env, from: &str, to: &str) -> Value {
     json!({"item_id": item_id(e, from), "kind": "move", "to": to})
@@ -500,6 +504,19 @@ async fn batch_status(e: &Env, id: &str) -> Value {
     .await
 }
 
+/// Waits for the batch `id` to stop being running, and answers with its `organize.status`.
+async fn wait_done(e: &Env, id: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = batch_status(e, id).await;
+        if s["result"]["running"] == false {
+            return s;
+        }
+        assert!(std::time::Instant::now() < deadline, "still running: {s}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn apply_within_the_wait_is_not_running() {
     let e = env();
@@ -655,6 +672,10 @@ impl Gate {
     }
 }
 
+/// How long `after_moves` waits for the gate before giving up on its own. Only a test that
+/// never opens the gate pays it; the others open it as soon as the batch is held.
+const GATE_WAIT: Duration = Duration::from_secs(30);
+
 impl AppExtension for Gate {
     fn accepts(&self, kind: MediaKind) -> bool {
         matches!(kind, MediaKind::Image)
@@ -663,7 +684,7 @@ impl AppExtension for Gate {
         let guard = self.closed.lock().unwrap();
         let _ = self
             .cv
-            .wait_timeout_while(guard, Duration::from_secs(30), |closed| *closed)
+            .wait_timeout_while(guard, GATE_WAIT, |closed| *closed)
             .unwrap();
         Vec::new()
     }
@@ -685,15 +706,7 @@ async fn a_long_batch_answers_running_then_status_finishes() {
     assert!(s["result"].get("results").is_none(), "{s}");
 
     gate.set(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let s = loop {
-        let s = batch_status(&e, &id).await;
-        if s["result"]["running"] == false {
-            break s;
-        }
-        assert!(std::time::Instant::now() < deadline, "still running: {s}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let s = wait_done(&e, &id).await;
     let r = &s["result"];
     assert_eq!(r["complete"], true, "{s}");
     assert_eq!(r["done"], 1);
@@ -747,15 +760,7 @@ async fn status_keeps_request_indices_and_early_skips() {
     let id = batch_id(&v);
 
     gate.set(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let s = loop {
-        let s = batch_status(&e, &id).await;
-        if s["result"]["running"] == false {
-            break s;
-        }
-        assert!(std::time::Instant::now() < deadline, "still running: {s}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let s = wait_done(&e, &id).await;
     let r = &s["result"];
     assert_eq!(r["complete"], true, "{s}");
     assert_eq!(r["done"], 2, "{s}");
@@ -784,42 +789,75 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert_eq!(r["reason"], "changed", "{v}");
     assert!(e.root.join("a.jpg").exists());
 }
-/// A dry run is one job of the write queue and touches nothing: it answers for itself, and
-/// the queue goes on to the batch behind it. The batch is held by `after_moves`, so the dry
-/// run's own answer is what proves the queue drained past it — with the dry run holding the
-/// queue, the batch would still be running when the dry run answered.
+/// A dry run is one job of the write queue, and it answers for itself: a batch held in
+/// `after_moves` is still running when the dry run answers, so the dry run waited its turn
+/// and then let the queue on. The batch submitted after it gets past the same way.
 #[tokio::test]
 async fn a_dry_run_does_not_hold_the_write_queue() {
     let gate = Arc::new(Gate::default());
     let e = common::env_ext(gate.clone());
-    e.state.set_write_wait(Duration::from_millis(50));
+    e.state.set_write_wait(Duration::from_millis(500));
     gate.set(true);
 
-    let held = apply(&e, vec![mv(&e, "a.jpg", "c.jpg")], false, None).await;
-    assert_eq!(held["result"]["running"], true, "{held}");
+    // An upload commit is a job of the same queue, and it waits for its batch to end, so it
+    // holds the queue while `after_moves` is closed.
+    let bytes = vec![3u8; 4096];
+    let tmp = e._dir.path().join("hash-me");
+    fs::write(&tmp, &bytes).unwrap();
+    let session = call(
+        &e.app,
+        &e.owner_token,
+        "upload.begin",
+        json!({"size": bytes.len(), "file_hash": file_hash(&tmp).unwrap().to_string()}),
+    )
+    .await;
+    let sess = session["result"]["session"].as_str().unwrap();
+    let token = e.owner_token.clone();
+    let put = e
+        .app
+        .clone()
+        .oneshot(
+            Request::put(format!("/upload/{sess}/0"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put.status(), StatusCode::NO_CONTENT);
+    let (app, sess) = (e.app.clone(), sess.to_string());
+    let held = tokio::spawn(async move {
+        call(
+            &app,
+            &token,
+            "upload.commit",
+            json!({"files": [{"session": sess, "path": "trip/x.jpg"}], "allow_duplicate": false}),
+        )
+        .await
+    });
 
+    // The dry run goes behind it and still answers, within the wait and not `Busy`.
     let dry = apply(&e, vec![mv(&e, "sub/b.jpg", "d.jpg")], true, None).await;
     assert_eq!(status(&dry, 0), "done", "{dry}");
-    // Nothing to undo, and the dry run's own move is not made — though the held batch has
-    // already moved `a.jpg` by the time it runs, so `a.jpg` is gone and `c.jpg` is there.
+    // Nothing to undo, and the dry run's own move is not made.
     assert!(dry["result"]["batch_id"].is_null(), "{dry}");
-    assert!(e.root.join("c.jpg").exists());
     assert!(e.root.join("sub/b.jpg").exists() && !e.root.join("d.jpg").exists());
+    // The dry run wrote no batch of its own.
+    assert_eq!(journal(&e).len(), 0, "{:?}", journal(&e));
+    // The held commit is still in `after_moves`: the queue was not cleared by the dry run.
+    assert!(
+        !held.is_finished(),
+        "the upload commit ended while the gate was closed"
+    );
 
-    // The held batch is still going, so the queue passed the dry run and took this one.
+    // The batch behind the dry run gets its turn too.
     let behind = apply(&e, vec![mv(&e, "sub/b.jpg", "e.jpg")], false, None).await;
     assert_eq!(behind["result"]["running"], true, "{behind}");
 
     gate.set(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let s = loop {
-        let s = batch_status(&e, &batch_id(&behind)).await;
-        if s["result"]["running"] == false {
-            break s;
-        }
-        assert!(std::time::Instant::now() < deadline, "still running: {s}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let placed = held.await.unwrap();
+    assert_eq!(placed["result"]["outcome"], "placed", "{placed}");
+    let s = wait_done(&e, &batch_id(&behind)).await;
     assert_eq!(s["result"]["results"][0]["status"], "done", "{s}");
     assert_eq!(s["result"]["results"][0]["new_path"], "e.jpg", "{s}");
     assert!(e.root.join("e.jpg").exists());
