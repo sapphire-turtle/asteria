@@ -784,20 +784,43 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert_eq!(r["reason"], "changed", "{v}");
     assert!(e.root.join("a.jpg").exists());
 }
-/// A dry run must not hold the write queue: a real batch queued behind it runs while the
-/// dry run is still going. The dry run hashes a file the cache does not have yet, which is
-/// the slow part; the batch below waits on that, not on the queue.
+/// A dry run is one job of the write queue and touches nothing: it answers for itself, and
+/// the queue goes on to the batch behind it. The batch is held by `after_moves`, so the dry
+/// run's own answer is what proves the queue drained past it — with the dry run holding the
+/// queue, the batch would still be running when the dry run answered.
 #[tokio::test]
-async fn a_dry_run_does_not_block_the_write_queue() {
-    let e = env();
-    // A second file, written after the scan, so its hash is not in the cache yet.
-    fs::write(e.root.join("big.jpg"), vec![7u8; 4096]).unwrap();
-    let op = json!({"item_id": item_id(&e, "a.jpg"), "kind": "move", "to": "x/a.jpg"});
+async fn a_dry_run_does_not_hold_the_write_queue() {
+    let gate = Arc::new(Gate::default());
+    let e = common::env_ext(gate.clone());
+    e.state.set_write_wait(Duration::from_millis(50));
+    gate.set(true);
 
-    let dry = apply(&e, vec![op.clone()], true, None).await;
-    assert_eq!(dry["result"]["results"][0]["status"], "done", "{dry}");
+    let held = apply(&e, vec![mv(&e, "a.jpg", "c.jpg")], false, None).await;
+    assert_eq!(held["result"]["running"], true, "{held}");
 
-    // A real batch queued behind it still runs.
-    let real = apply(&e, vec![op], false, None).await;
-    assert_eq!(real["result"]["results"][0]["status"], "done", "{real}");
+    let dry = apply(&e, vec![mv(&e, "sub/b.jpg", "d.jpg")], true, None).await;
+    assert_eq!(status(&dry, 0), "done", "{dry}");
+    // Nothing to undo, and the dry run's own move is not made — though the held batch has
+    // already moved `a.jpg` by the time it runs, so `a.jpg` is gone and `c.jpg` is there.
+    assert!(dry["result"]["batch_id"].is_null(), "{dry}");
+    assert!(e.root.join("c.jpg").exists());
+    assert!(e.root.join("sub/b.jpg").exists() && !e.root.join("d.jpg").exists());
+
+    // The held batch is still going, so the queue passed the dry run and took this one.
+    let behind = apply(&e, vec![mv(&e, "sub/b.jpg", "e.jpg")], false, None).await;
+    assert_eq!(behind["result"]["running"], true, "{behind}");
+
+    gate.set(false);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let s = loop {
+        let s = batch_status(&e, &batch_id(&behind)).await;
+        if s["result"]["running"] == false {
+            break s;
+        }
+        assert!(std::time::Instant::now() < deadline, "still running: {s}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(s["result"]["results"][0]["status"], "done", "{s}");
+    assert_eq!(s["result"]["results"][0]["new_path"], "e.jpg", "{s}");
+    assert!(e.root.join("e.jpg").exists());
 }
