@@ -668,8 +668,9 @@ impl Gate {
     }
 }
 
-/// How long `after_moves` waits for the gate before giving up on its own. Only a test that
-/// never opens the gate pays it; the others open it as soon as the batch is held.
+/// How long `after_moves` waits for the gate before giving up on its own. Every test that
+/// holds the queue opens it as soon as it has what it needs; this only bounds a test that
+/// forgets to.
 const GATE_WAIT: Duration = Duration::from_secs(30);
 
 impl AppExtension for Gate {
@@ -786,9 +787,13 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert!(e.root.join("a.jpg").exists());
 }
 
-/// A dry run is one job of the write queue, and it neither waits for the batch in front of
-/// it nor leaves the queue blocked behind it: it answers for itself while that batch is
-/// still running, and the batch after it gets its turn.
+/// A dry run is a job of the write queue like any other: it runs after the batch in front of
+/// it instead of jumping it, and once it has answered the queue has moved on past it — the
+/// batch behind it is not left waiting on the dry run.
+///
+/// The dry run itself is always waited for (`Writer::organize` documents this), so it answers
+/// only once the held batch is over; that is why the gate is opened before the dry run is
+/// asked. What this pins is the other half: the dry run leaves the queue free.
 #[tokio::test]
 async fn a_dry_run_does_not_hold_the_write_queue() {
     let gate = Arc::new(Gate::default());
@@ -816,6 +821,12 @@ async fn a_dry_run_does_not_hold_the_write_queue() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
+    // Let the held batch finish. Its job is still on the queue until `after_moves` returns,
+    // and a dry run waits for its turn rather than jumping it.
+    gate.set(false);
+    let held_done = wait_done(&e, &held_id).await;
+    assert_eq!(held_done["result"]["complete"], true, "{held_done}");
+
     // A dry run answers for itself, and not `Busy`: it is a job of the queue like any other.
     let dry = apply(&e, vec![mv(&e, "sub/b.jpg", "d.jpg")], true, None).await;
     assert_eq!(status(&dry, 0), "done", "{dry}");
@@ -827,11 +838,10 @@ async fn a_dry_run_does_not_hold_the_write_queue() {
     assert_eq!(batches.len(), 1, "{batches:?}");
     assert_eq!(batches[0].begin.batch_id.to_string(), held_id);
 
-    // The batch behind the dry run gets its turn: the queue went on past the dry run.
+    // The batch behind the dry run gets its turn: the queue went on past the dry run, and
+    // the dry run did not leave the queue blocked behind it. It answers at once — the dry
+    // run is done, so nothing of it is left on the queue.
     let behind = apply(&e, vec![mv(&e, "sub/b.jpg", "e.jpg")], false, None).await;
-    assert_eq!(behind["result"]["running"], true, "{behind}");
-
-    gate.set(false);
     let s = wait_done(&e, &batch_id(&behind)).await;
     assert_eq!(s["result"]["results"][0]["status"], "done", "{s}");
     assert_eq!(s["result"]["results"][0]["new_path"], "e.jpg", "{s}");
