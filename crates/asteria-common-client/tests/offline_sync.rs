@@ -399,8 +399,9 @@ fn a_failed_sync_is_tried_again_after_the_backoff() {
     f.server.media_status("a", 500);
     let h = f.handle();
     h.set_retry_backoff(Duration::from_secs(2));
-    h.set_online(Some(&library(1)));
+    // Pin before going online, as in the other failure tests: one sync for this mark.
     h.pin(set_pin("s1"));
+    h.set_online(Some(&library(1)));
     wait_for("failed", || {
         matches!(h.progress().phase, SyncPhase::Failed(_))
     });
