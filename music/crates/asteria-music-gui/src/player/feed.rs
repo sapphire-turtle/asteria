@@ -727,8 +727,15 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut o = opener(&server, &dir);
         o.preload(Some(&entry("b")));
-        wait_until("the failed request", || server.paths().len() == 1);
-        std::thread::sleep(Duration::from_millis(100));
+        // The request's arrival alone is not enough: `open()` checks the preloaded slot
+        // synchronously, so wait for the slot itself to be recorded as failed before
+        // opening again — that subsumes the old count check and the sleep that papered
+        // over the same race.
+        wait_until("the preloaded slot to be recorded failed", || {
+            o.preloaded
+                .as_ref()
+                .is_some_and(|s| matches!(s.stream.status(), StreamStatus::Failed(_)))
+        });
         let (_, last) = drain(o.open(&entry("b"), 0, TARGET).as_mut());
         assert_eq!(last, FeedEvent::End);
     }
