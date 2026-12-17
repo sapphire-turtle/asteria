@@ -500,6 +500,19 @@ async fn batch_status(e: &Env, id: &str) -> Value {
     .await
 }
 
+/// Waits for the batch `id` to stop being running, and answers with its `organize.status`.
+async fn wait_done(e: &Env, id: &str) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = batch_status(e, id).await;
+        if s["result"]["running"] == false {
+            return s;
+        }
+        assert!(std::time::Instant::now() < deadline, "still running: {s}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn apply_within_the_wait_is_not_running() {
     let e = env();
@@ -655,6 +668,11 @@ impl Gate {
     }
 }
 
+/// How long `after_moves` waits for the gate before giving up on its own. Every test that
+/// holds the queue opens it as soon as it has what it needs; this only bounds a test that
+/// forgets to.
+const GATE_WAIT: Duration = Duration::from_secs(30);
+
 impl AppExtension for Gate {
     fn accepts(&self, kind: MediaKind) -> bool {
         matches!(kind, MediaKind::Image)
@@ -663,7 +681,7 @@ impl AppExtension for Gate {
         let guard = self.closed.lock().unwrap();
         let _ = self
             .cv
-            .wait_timeout_while(guard, Duration::from_secs(30), |closed| *closed)
+            .wait_timeout_while(guard, GATE_WAIT, |closed| *closed)
             .unwrap();
         Vec::new()
     }
@@ -685,15 +703,7 @@ async fn a_long_batch_answers_running_then_status_finishes() {
     assert!(s["result"].get("results").is_none(), "{s}");
 
     gate.set(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let s = loop {
-        let s = batch_status(&e, &id).await;
-        if s["result"]["running"] == false {
-            break s;
-        }
-        assert!(std::time::Instant::now() < deadline, "still running: {s}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let s = wait_done(&e, &id).await;
     let r = &s["result"];
     assert_eq!(r["complete"], true, "{s}");
     assert_eq!(r["done"], 1);
@@ -747,15 +757,7 @@ async fn status_keeps_request_indices_and_early_skips() {
     let id = batch_id(&v);
 
     gate.set(false);
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let s = loop {
-        let s = batch_status(&e, &id).await;
-        if s["result"]["running"] == false {
-            break s;
-        }
-        assert!(std::time::Instant::now() < deadline, "still running: {s}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let s = wait_done(&e, &id).await;
     let r = &s["result"];
     assert_eq!(r["complete"], true, "{s}");
     assert_eq!(r["done"], 2, "{s}");
@@ -783,4 +785,65 @@ async fn dry_run_reports_a_hash_mismatch_as_changed() {
     assert_eq!(r["status"], "skipped", "{v}");
     assert_eq!(r["reason"], "changed", "{v}");
     assert!(e.root.join("a.jpg").exists());
+}
+
+/// A dry run is a job of the write queue like any other: it runs after the batch in front of
+/// it instead of jumping it, and once it has answered the queue has moved on past it — the
+/// batch behind it is not left waiting on the dry run.
+///
+/// The dry run itself is always waited for (`Writer::organize` documents this), so it answers
+/// only once the held batch is over; that is why the gate is opened before the dry run is
+/// asked. What this pins is the other half: the dry run leaves the queue free.
+#[tokio::test]
+async fn a_dry_run_does_not_hold_the_write_queue() {
+    let gate = Arc::new(Gate::default());
+    let e = common::env_ext(gate.clone());
+    e.state.set_write_wait(Duration::from_millis(500));
+    gate.set(true);
+
+    // The held job: a real batch, which blocks in `after_moves` until the gate opens. The
+    // caller is answered `running` once the wait is up, while its job is still on the queue.
+    let held = apply(&e, vec![mv(&e, "a.jpg", "c.jpg")], false, None).await;
+    assert_eq!(held["result"]["running"], true, "{held}");
+    let held_id = batch_id(&held);
+    // Wait for the held batch to have run its move, so the dry run below is behind it on the
+    // queue rather than ahead of it. Its job is still going: it is in `after_moves`.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = batch_status(&e, &held_id).await;
+        if s["result"]["done"] == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the held batch never ran: {s}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Let the held batch finish. Its job is still on the queue until `after_moves` returns,
+    // and a dry run waits for its turn rather than jumping it.
+    gate.set(false);
+    let held_done = wait_done(&e, &held_id).await;
+    assert_eq!(held_done["result"]["complete"], true, "{held_done}");
+
+    // A dry run answers for itself, and not `Busy`: it is a job of the queue like any other.
+    let dry = apply(&e, vec![mv(&e, "sub/b.jpg", "d.jpg")], true, None).await;
+    assert_eq!(status(&dry, 0), "done", "{dry}");
+    // Nothing to undo, and the dry run's own move is not made.
+    assert!(dry["result"]["batch_id"].is_null(), "{dry}");
+    assert!(e.root.join("sub/b.jpg").exists() && !e.root.join("d.jpg").exists());
+    // The dry run wrote no batch of its own; the held one is the only thing journaled.
+    let batches = journal(&e);
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    assert_eq!(batches[0].begin.batch_id.to_string(), held_id);
+
+    // The batch behind the dry run gets its turn: the queue went on past the dry run, and
+    // the dry run did not leave the queue blocked behind it. It answers at once — the dry
+    // run is done, so nothing of it is left on the queue.
+    let behind = apply(&e, vec![mv(&e, "sub/b.jpg", "e.jpg")], false, None).await;
+    let s = wait_done(&e, &batch_id(&behind)).await;
+    assert_eq!(s["result"]["results"][0]["status"], "done", "{s}");
+    assert_eq!(s["result"]["results"][0]["new_path"], "e.jpg", "{s}");
+    assert!(e.root.join("e.jpg").exists());
 }
