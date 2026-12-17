@@ -1,7 +1,8 @@
 //! The playback bar at the foot of every screen: the cover, the title and artist, the
 //! transport buttons, the seek bar, the volume, and what is wrong, if anything.
 //!
-//! Wide, it has everything; narrow (a phone) it is one row of cover, title and play/pause.
+//! Wide, it has everything; narrow (a phone) it is one row of cover, title and play/pause,
+//! with the error as an icon beside the button instead of a line of text.
 //! It draws nothing for an empty queue. It only reports what the user asked for
 //! ([`BarAction`]); the app turns that into a [`Command`](crate::player::Command).
 //!
@@ -166,15 +167,37 @@ fn compact_ui(
     let mut action = None;
     ui.horizontal(|ui| {
         cover(ui, state, images, COVER_COMPACT);
-        let title = current(state).map(|e| e.title.as_str()).unwrap_or_default();
-        ui.add(egui::Label::new(title).truncate());
+        // Right to left, the controls first: a long title then truncates against what is
+        // left of them instead of pushing them past the edge of the screen.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if play_pause(ui, state) {
                 action = Some(BarAction::Toggle);
             }
+            // Added after the button, so it lands to the button's left.
+            if let Some(e) = &state.error {
+                error_icon(ui, e);
+            }
+            let title = current(state).map(|e| e.title.as_str()).unwrap_or_default();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(title).truncate());
+            });
         });
     });
     action
+}
+
+/// A phone's bar has no row for the error text the wide bar draws above its controls, so
+/// it shows the reason as an icon in the error colour, with the same text on hover (a long
+/// press on a touch screen). Without it a network or token failure looks like a bar that
+/// simply will not play.
+fn error_icon(ui: &mut egui::Ui, e: &PlayerError) {
+    let text = error_text(ui.ctx(), e);
+    let image = icons::image_in(
+        egui::include_image!("../assets/icons/alert-triangle.svg"),
+        ICON,
+        ui.visuals().error_fg_color,
+    );
+    ui.add(image).on_hover_text(text);
 }
 
 fn wide_ui(
@@ -370,9 +393,186 @@ mod tests {
         assert_eq!(third_star_rates(false), None);
     }
 
+    /// An error with nothing current still shows: the reason the bar stopped is worth
+    /// seeing even when there is no track to name.
+    #[test]
+    fn the_compact_bar_shows_an_error_with_nothing_current() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        corundum_framework::gui::icons::install_loaders(&ctx);
+        ctx.enable_accesskit();
+
+        let mut stopped = state(vec![], None);
+        stopped.error = Some(PlayerError::Unauthorized);
+        let laid = compact_frame(&ctx, &stopped);
+        // Cover, title (empty, but it still takes its place), warning icon, play button.
+        assert_eq!(laid.len(), 4, "{laid:?}");
+        let (icon, button) = (
+            x_of(&laid, egui::Role::Image).unwrap(),
+            x_of(&laid, egui::Role::Button).unwrap(),
+        );
+        assert!(
+            icon < button && button - icon < ICON * 2.0,
+            "the icon should sit just left of the button: {laid:?}"
+        );
+    }
+
     #[test]
     fn with_nothing_current_the_side_pane_says_so() {
         assert_eq!(side_text(&state(vec![], None)), None);
         assert_eq!(side_text(&state(vec![entry("a")], None)), None);
+    }
+
+    /// Draws the compact bar for `s` and returns the centres of the widgets it laid out,
+    /// left to right.
+    /// The bar's widgets, left to right, each with the role AccessKit gives it.
+    fn compact_frame(ctx: &egui::Context, s: &PlayerState) -> Vec<(egui::Role, egui::Pos2)> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(360.0, 640.0),
+                )),
+                events: vec![],
+                ..Default::default()
+            },
+            |ui| {
+                compact_ui(ui, s, None);
+            },
+        );
+        out.textures_delta.clear();
+        let mut widgets: Vec<(egui::Role, egui::Pos2)> = out
+            .platform_output
+            .accesskit_update
+            .map(|u| u.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, n)| {
+                n.bounds().map(|b| {
+                    (
+                        n.role(),
+                        egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32),
+                    )
+                })
+            })
+            .collect();
+        widgets.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        widgets
+    }
+
+    /// The x of the widget with `role`, or `None` when the bar drew none.
+    fn x_of(widgets: &[(egui::Role, egui::Pos2)], role: egui::Role) -> Option<f32> {
+        widgets.iter().find(|(r, _)| *r == role).map(|(_, p)| p.x)
+    }
+
+    /// A phone's bar shows why playback stopped: an icon in the error colour, to the left
+    /// of the play button, carrying the same text the wide bar prints.
+    #[test]
+    fn the_compact_bar_shows_why_playback_stopped() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        ctx.enable_accesskit();
+
+        let mut stopped = state(vec![entry("a")], Some(0));
+        stopped.error = Some(PlayerError::Unauthorized);
+        let with_error = compact_frame(&ctx, &stopped);
+        // Cover, title, warning icon, play button, left to right: the icon sits between
+        // the title and the button, not off on its own.
+        assert_eq!(with_error.len(), 4, "{with_error:?}");
+        let (icon, button) = (
+            x_of(&with_error, egui::Role::Image).unwrap(),
+            x_of(&with_error, egui::Role::Button).unwrap(),
+        );
+        assert!(
+            icon < button && button - icon < ICON * 2.0,
+            "the icon should sit just left of the button: {with_error:?}"
+        );
+
+        // With nothing wrong there is no icon: the bar is the cover, the title and the
+        // button.
+        let quiet = compact_frame(&ctx, &state(vec![entry("a")], Some(0)));
+        assert_eq!(quiet.len(), 3, "{quiet:?}");
+    }
+
+    /// The icon's hover text is the same sentence the wide bar shows.
+    /// A title long enough to fill the row must not push the controls off the screen: the
+    /// button and the icon stay inside it, and the title gives up the space.
+    #[test]
+    fn a_long_title_does_not_push_the_controls_off_the_bar() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        ctx.enable_accesskit();
+
+        let mut long = state(vec![entry("a")], Some(0));
+        long.queue[0].title = "a title far too long for a phone's playback bar".into();
+        long.error = Some(PlayerError::Network("connection refused".into()));
+        let laid = compact_frame(&ctx, &long);
+        assert_eq!(laid.len(), 4, "{laid:?}");
+        let right = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(360.0, 640.0)).right();
+        let (button, icon) = (
+            x_of(&laid, egui::Role::Button).unwrap(),
+            x_of(&laid, egui::Role::Image).unwrap(),
+        );
+        for (what, x) in [("button", button), ("icon", icon)] {
+            assert!(
+                x < right,
+                "the {what} should stay on the bar: {laid:?}, right edge {right}"
+            );
+        }
+        // The button is the rightmost thing on the bar, so nothing was pushed past it.
+        assert!(
+            button > icon && button > x_of(&laid, egui::Role::Label).unwrap(),
+            "the button should be rightmost: {laid:?}"
+        );
+    }
+
+    #[test]
+    fn the_compact_bar_error_icon_carries_the_wide_bars_text() {
+        let ctx = egui::Context::default();
+        crate::i18n::register(&ctx);
+        // The icon is an SVG, which needs the loaders the shell installs at startup.
+        corundum_framework::gui::icons::install_loaders(&ctx);
+        ctx.enable_accesskit();
+
+        let e = PlayerError::Network("connection refused".into());
+        let expected = error_text(&ctx, &e);
+        assert_eq!(
+            expected,
+            "The server could not be reached, so playback paused: connection refused"
+        );
+
+        // The icon carries that sentence as its accessible description, which is what a
+        // screen reader reads and what the wide bar prints above its controls.
+        let mut stopped = state(vec![entry("a")], Some(0));
+        stopped.error = Some(e);
+        let described: Vec<String> = accesskit_descriptions(&ctx, &stopped);
+        assert!(
+            described.iter().any(|d| d == &expected),
+            "the icon should describe itself as {expected:?}, got {described:?}"
+        );
+    }
+
+    /// Draws the compact bar for `s` and returns the AccessKit descriptions of its nodes.
+    fn accesskit_descriptions(ctx: &egui::Context, s: &PlayerState) -> Vec<String> {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(360.0, 640.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                compact_ui(ui, s, None);
+            },
+        );
+        out.textures_delta.clear();
+        out.platform_output
+            .accesskit_update
+            .map(|u| u.nodes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, n)| n.description().map(str::to_owned))
+            .collect()
     }
 }
