@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/sapphire-turtle/asteria/compare/v0.1.2...v0.1.3) - 2026-12-17
+
+### Added
+
+- *(music)* the phone's playback bar says why playback stopped ([#26](https://github.com/sapphire-turtle/asteria/pull/26))
+
+### Fixed
+
+- *(music)* review round 2 — bind the bar's tests to widget roles, not x order
+- *(music)* review round 1 on the compact bar's error icon
+
+### Other
+
+- *(organize)* assert the dry run leaves the queue free, not that it jumps it
+- *(organize)* pin the dry run against the batch in front of it, not a gate on the commit
+- *(organize)* hold the queue with an upload commit so the dry run must answer past it
+- *(organize)* hold the queue with a real batch while the dry run answers
+- *(organize)* dry run does not hold the write queue
+- *(offline)* pin before going online in the backoff test too
+- *(offline)* pin before going online in the full-sync test too
+- *(offline)* make the sync ordering deterministic, not just waited on
+- *(offline)* wait for the async unpin cleanup and the merged poll failure
+- Merge pull request #95 from sapphire-turtle/maintain/asteria-narrow-bar-error
+- *(music)* name the wait after what it checks — the preloaded slot's failure
+- *(music)* wait for the preloaded slot to be recorded failed, not just the request to arrive
+- *(music)* a_preload_that_failed_is_fetched_afresh waits for the first request, not exactly one
+
 ## [0.1.2](https://github.com/sapphire-turtle/asteria/compare/v0.1.1...v0.1.2) - 2026-12-09
 
 ### Fixed
