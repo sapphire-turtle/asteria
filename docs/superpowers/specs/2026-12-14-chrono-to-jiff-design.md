@@ -15,12 +15,14 @@ evaluation queue's `at` timestamp. That is no longer true:
 
 - `at` is a plain `String` on the wire (RFC 3339, UTC, milliseconds) in
   `asteria-common-api` (`ops.rs`, `organize.rs`), and the server parses it
-  with `jiff::ZonedDateTime` (`writer.rs`). No chrono in any first-party crate.
+  with `jiff::ZonedDateTime` (`writer.rs`).
 - Upstream migrations are done: corundum-framework#152 and alumina#44 are both
   closed.
-- The only remaining chrono in the dependency graph is **rawler 0.8**, pulled
-  in transitively by `corundum-framework-image` (feature `raw`, RAW photo
-  decoding), which asteria's root `Cargo.toml` depends on.
+- Remaining chrono in the dependency graph: the first-party crates still
+  depend on it directly (`asteria-common-core`, `-server`, `-client` and
+  `music-server`, via the workspace `chrono` dependency), plus **rawler 0.8**,
+  pulled in transitively by `corundum-framework-image` (feature `raw`, RAW
+  photo decoding), which asteria's root `Cargo.toml` depends on.
 
 So the issue's third bullet — "when only external crates remain, rewrite the
 deny.toml reason to say so" — is the whole remaining job, plus one decision.
