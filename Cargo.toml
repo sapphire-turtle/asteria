@@ -41,7 +41,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 unicode-normalization = "0.1"
 redb = "5"
 tempfile = "3"
-lofty = "0.25"
+lofty = "0.26"
 tracing = "0.1"
 getrandom = "0.4"
 base64 = "0.23"
@@ -51,7 +51,7 @@ corundum-framework-update = "0.13.2"
 corundum-framework-build = "0.13.2"
 corundum-framework-image = { version = "0.13.2", features = ["raw", "webp"] }
 corundum-framework-audio = "0.13.2"
-walkdir = "2"
+walkdir = "3"
 same-file = "1"
 tokio = { version = "1", features = ["rt", "sync", "process", "time", "io-util", "macros"] }
 tokio-util = "0.7"
