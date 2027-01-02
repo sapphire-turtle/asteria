@@ -68,6 +68,30 @@ pub fn stream_dir(cache_root: &Path, library_id: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// Refreshes `<stream dir>/.alive` so other instances' sweeps see this directory as
+/// live. `set_modified` rather than an empty write: on Windows an empty write to an
+/// existing file does not reliably move the mtime, and the sweep would then read a
+/// marker older than it is and drop a directory a process is still playing from.
+/// A marker that cannot be refreshed is logged, not fatal — the track is still
+/// playable, and the sweep only removes directories older than a day.
+fn refresh_alive_marker(stream_dir: &Path) -> io::Result<()> {
+    let marker = stream_dir.join(ALIVE_MARKER);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&marker)
+        .map_err(|e| {
+            tracing::warn!(path = %marker.display(), error = %e, "opening the alive marker failed");
+            e
+        })?
+        .set_modified(SystemTime::now()).map_err(|e| {
+        tracing::warn!(path = %marker.display(), error = %e, "refreshing the alive marker failed");
+        e
+    })?;
+    Ok(())
+}
+
 /// Where a track is played from, as the saved copies and the settings have it.
 enum Origin {
     /// The saved offline audio (Ogg Opus), opened.
@@ -178,19 +202,8 @@ impl HttpOpener {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", endpoint.token.expose()))
             .map_err(|_| TrackError::Unauthorized)?;
         auth.set_sensitive(true);
-        // Tells other instances' sweeps that this directory is alive. The write is
-        // what creates the marker; `set_modified` is what refreshes it. On Windows an
-        // empty write to an existing file does not reliably move the mtime, and the
-        // sweep would then read a marker older than it is and drop a live directory.
-        let marker = endpoint.stream_dir.join(ALIVE_MARKER);
-        if let Ok(f) = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&marker)
-        {
-            let _ = f.set_modified(SystemTime::now());
-        }
+        // Tells other instances' sweeps that this directory is alive.
+        let _ = refresh_alive_marker(&endpoint.stream_dir);
         let n = FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stream = Stream::start_with(
             StreamRequest {
@@ -432,6 +445,31 @@ mod tests {
         assert!(frames.abs_diff(96_000) < 2_000, "{frames} frames");
         assert!(pcm.iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.2);
         assert_eq!(feed.duration_ms().map(|d| d / 100), Some(20));
+    }
+
+    /// The opener must leave the marker behind, and fresh: the sweep in `stream_dir`
+    /// reads it to decide whether a sibling directory is stale.
+    #[test]
+    fn opening_a_track_leaves_a_fresh_alive_marker() {
+        let server = TestServer::start(Script {
+            body: tone(),
+            ..Script::default()
+        });
+        let dir = TempDir::new().unwrap();
+        let mut o = opener(&server, &dir);
+        let (_, last) = drain(o.open(&entry("track"), 0, TARGET).as_mut());
+        assert_eq!(last, FeedEvent::End);
+
+        let marker = dir.path().join(ALIVE_MARKER);
+        let mtime = std::fs::metadata(&marker)
+            .expect("the opener leaves an alive marker behind")
+            .modified()
+            .unwrap();
+        let before = std::time::SystemTime::now() - Duration::from_secs(60);
+        assert!(
+            mtime > before,
+            "the marker must be fresh, got {mtime:?} before {before:?}"
+        );
     }
 
     #[test]
@@ -778,8 +816,8 @@ mod tests {
 
     /// Refreshing the marker must move its mtime even when the file already exists and
     /// is written empty. An empty write does not reliably do that on Windows, which is
-    /// why the refresh goes through `set_modified`; this pins the property on every
-    /// platform rather than only where a plain write happens to work.
+    /// why the refresh goes through `set_modified`. Calls the production helper, so
+    /// reverting it to a plain write fails here.
     #[test]
     fn refreshing_an_existing_marker_moves_its_mtime() {
         let root = TempDir::new().unwrap();
@@ -791,15 +829,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
 
-        // The same refresh the opener performs before each fetch.
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&marker)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now())
-            .unwrap();
+        refresh_alive_marker(root.path()).unwrap();
 
         let mtime = std::fs::metadata(&marker).unwrap().modified().unwrap();
         assert!(
