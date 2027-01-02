@@ -825,7 +825,11 @@ mod tests {
         let marker = root.path().join(ALIVE_MARKER);
         std::fs::write(&marker, b"").unwrap();
         let old = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
-        std::fs::File::open(&marker)
+        // Opened for writing: `set_modified` needs write access, and a read-only
+        // handle is denied it on Windows (ERROR_ACCESS_DENIED).
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
             .unwrap()
             .set_modified(old)
             .unwrap();
