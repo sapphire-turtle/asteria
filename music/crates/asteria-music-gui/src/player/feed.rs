@@ -85,10 +85,11 @@ fn refresh_alive_marker(stream_dir: &Path) -> io::Result<()> {
             tracing::warn!(path = %marker.display(), error = %e, "opening the alive marker failed");
             e
         })?
-        .set_modified(SystemTime::now()).map_err(|e| {
-        tracing::warn!(path = %marker.display(), error = %e, "refreshing the alive marker failed");
-        e
-    })?;
+        .set_modified(SystemTime::now())
+        .map_err(|e| {
+            tracing::warn!(path = %marker.display(), error = %e, "refreshing the alive marker failed");
+            e
+        })?;
     Ok(())
 }
 
