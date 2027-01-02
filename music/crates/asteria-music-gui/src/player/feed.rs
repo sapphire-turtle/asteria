@@ -178,8 +178,19 @@ impl HttpOpener {
         let mut auth = HeaderValue::from_str(&format!("Bearer {}", endpoint.token.expose()))
             .map_err(|_| TrackError::Unauthorized)?;
         auth.set_sensitive(true);
-        // Tells other instances' sweeps that this directory is alive.
-        let _ = std::fs::write(endpoint.stream_dir.join(ALIVE_MARKER), b"");
+        // Tells other instances' sweeps that this directory is alive. The write is
+        // what creates the marker; `set_modified` is what refreshes it. On Windows an
+        // empty write to an existing file does not reliably move the mtime, and the
+        // sweep would then read a marker older than it is and drop a live directory.
+        let marker = endpoint.stream_dir.join(ALIVE_MARKER);
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&marker)
+        {
+            let _ = f.set_modified(SystemTime::now());
+        }
         let n = FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stream = Stream::start_with(
             StreamRequest {
@@ -763,6 +774,38 @@ mod tests {
         wait_until("the decoder thread to go", || {
             Arc::strong_count(&stream) <= 3
         });
+    }
+
+    /// Refreshing the marker must move its mtime even when the file already exists and
+    /// is written empty. An empty write does not reliably do that on Windows, which is
+    /// why the refresh goes through `set_modified`; this pins the property on every
+    /// platform rather than only where a plain write happens to work.
+    #[test]
+    fn refreshing_an_existing_marker_moves_its_mtime() {
+        let root = TempDir::new().unwrap();
+        let marker = root.path().join(ALIVE_MARKER);
+        std::fs::write(&marker, b"").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
+        std::fs::File::open(&marker)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        // The same refresh the opener performs before each fetch.
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+
+        let mtime = std::fs::metadata(&marker).unwrap().modified().unwrap();
+        assert!(
+            mtime > old,
+            "the marker's mtime must move past {old:?}, got {mtime:?}"
+        );
     }
 
     #[test]
